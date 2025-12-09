@@ -619,32 +619,6 @@ def startup_checks():
 # Exécuter les vérifications au démarrage
 startup_checks()
 
-# ==========================================
-# MESSAGES DE DÉMARRAGE CONDITIONNELS
-# ==========================================
-
-# if DEBUG:
-#     print("\n📋 INFORMATIONS DE DÉVELOPPEMENT:")
-#     print(f"   • CORS autorisé pour: {len(CORS_ALLOWED_ORIGINS)} origins")
-#     print(f"   • CSRF token: cookies + headers supportés")
-#     print(f"   • Upload max: {FILE_UPLOAD_MAX_MEMORY_SIZE / (1024*1024):.0f}MB")
-#     print(f"   • Logs niveau: DEBUG")
-#     print(f"   • Sauvegarde CV: {CV_STANDARDISE_DIR}")
-    
-#     # Vérification spécifique Windows
-#     if sys.platform.startswith('win'):
-#         print(f"   • Plateforme: Windows (encodage UTF-8 forcé)")
-    
-#     print("\n🔗 URLs de test:")
-#     print("   • Frontend: http://localhost:8080")
-#     print("   • API Django: http://127.0.0.1:8000/api/")
-#     print("   • CSRF Token: http://127.0.0.1:8000/api/get-csrf-token/")
-#     print("   • Upload CV: http://127.0.0.1:8000/api/consultant/process-cv-complete/")
-#     print("   • Liste CVs: http://127.0.0.1:8000/api/cv-standardise/list/")
-
-# # ==========================================
-# CONFIGURATION SPÉCIFIQUE WINDOWS
-# ==========================================
 
 if sys.platform.startswith('win'):
     # Configuration Unicode pour Windows
