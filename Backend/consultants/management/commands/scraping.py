@@ -5,6 +5,7 @@ from bs4 import BeautifulSoup
 from pathlib import Path
 import html
 import ftfy
+from selenium.webdriver.common.action_chains import ActionChains
 from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment, PatternFill
 from django.core.management.base import BaseCommand
@@ -81,7 +82,7 @@ class Command(BaseCommand):
         parser.add_argument(
             '--site',
             type=str,
-            help='Scraper un site spécifique (are, beta, snim, rimtic, somelec, marchespublics, all)',
+            help='Scraper un site spécifique (are, beta, snim, rimtic, somelec, marchespublics, afd, banquemondiale, bm, all)',
             default='all'
         )
         parser.add_argument(
@@ -139,6 +140,12 @@ class Command(BaseCommand):
             self.scrape_beta_conseils()
         if site == 'all' or site == 'snim':
             self.scrape_snim()
+        if site == 'all' or site == 'afd':
+            self.scrape_afd()
+        if site == 'all' or site == "banquemondiale" or site == 'bm':
+            self.scrape_banque_mondiale()
+        if site == 'all' or site == 'enabel':
+            self.scrape_enabel()
         
         self.stdout.write(self.style.SUCCESS("\n✅ Scraping terminé pour tous les sites sélectionnés!"))
         
@@ -1089,8 +1096,755 @@ class Command(BaseCommand):
             wb.save(OUTPUT_FILE)
             self.stdout.write(self.style.SUCCESS(
                 f"\nScraping SOMELEC terminé! Données enregistrées dans: {OUTPUT_FILE}"))
-
+    
         except Exception as e:
             self.stdout.write(self.style.ERROR(f"Erreur globale SOMELEC: {str(e)}"))
         finally:
             driver.quit()
+            
+    def scrape_afd(self):
+      """Scraping pour l'AFD (Agence Française de Développement)"""
+      self.stdout.write("\n🔍 Démarrage du scraping AFD...")
+    
+      OUTPUT_FILE = Path.cwd() / 'scraped_data' / 'afd.xlsx'
+      OUTPUT_FILE.parent.mkdir(exist_ok=True)
+
+      workbook = Workbook()
+      worksheet = workbook.active
+      worksheet.title = "Appels d'offres AFD"
+      
+      # En-têtes
+      headers = [
+          "titre", 
+          "date_de_publication", 
+          "client", 
+          "type_d_appel_d_offre",
+          "date_limite", 
+          "documents", 
+          "lien_site"
+      ]
+      
+      for col, header in enumerate(headers, 1):
+          cell = worksheet.cell(row=1, column=col, value=header)
+          cell.font = Font(bold=True, color="FFFFFF")
+          cell.fill = PatternFill(start_color="0055A4", end_color="0055A4", fill_type="solid")
+          cell.alignment = Alignment(horizontal="center", vertical="center")
+  
+      base_url = "https://afd.dgmarket.com/tenders/brandedNoticeList.do"
+      headers_req = {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+      }
+      
+      page = 1
+      max_pages = 10
+      total_offers = 0
+      
+      while page <= max_pages:
+          try:
+              self.stdout.write(f"📄 Scraping page {page}...")
+              
+              if page == 1:
+                  url = base_url
+              else:
+                  url = f"{base_url}?page={page}"
+              
+              response = requests.get(url, headers=headers_req, timeout=15)
+              response.raise_for_status()
+              
+              soup = BeautifulSoup(response.text, 'html.parser')
+              
+              # ✅ CHERCHER TOUS LES TABLEAUX
+              all_tables = soup.find_all('table')
+              self.stdout.write(f"   {len(all_tables)} tableau(x) trouvé(s)")
+              
+              found_offers = False
+              
+              for table_idx, table in enumerate(all_tables):
+                  rows = table.find_all('tr')
+                  
+                  if len(rows) <= 1:
+                      continue
+                  
+                  # Vérifier si la première ligne ressemble à un en-tête
+                  first_row_text = rows[0].get_text(strip=True).lower()
+                  if any(word in first_row_text for word in ['titre', 'title', 'pays', 'country', 'publié', 'date']):
+                      self.stdout.write(f"   ✅ Tableau {table_idx+1} identifié comme liste d'offres")
+                      
+                      for row in rows[1:]:
+                          cells = row.find_all('td')
+                          if len(cells) < 4:
+                              continue
+                          
+                          try:
+                            # Extraire les données
+                              titre = self.clean_text(cells[0].text) if len(cells) > 0 else "N/A"
+                            
+                              # Si le titre est vide, essayer la cellule suivante
+                              if titre == "N/A" or len(titre) < 5:
+                                  titre = self.clean_text(cells[1].text) if len(cells) > 1 else "N/A"
+                            
+                              if not titre or titre == "N/A" or len(titre) < 5:
+                                  continue
+                             
+                              # Filtres
+                              if not self.matches_keywords(titre):
+                                  continue
+                              if self.matches_exclude(titre):
+                                  continue
+                              
+                              date_pub = self.clean_text(cells[2].text) if len(cells) > 2 else "N/A"
+                              date_limite = self.clean_text(cells[3].text) if len(cells) > 3 else "N/A"
+                              
+                              worksheet.append([
+                                  titre,
+                                  date_pub,
+                                  "AFD",
+                                  self._detect_type_from_title(titre),
+                                  date_limite,
+                                  "N/A",
+                                  "N/A"
+                              ])
+                              
+                              total_offers += 1
+                              found_offers = True
+                              self.scraped_count += 1
+                              self.stdout.write(f"✅ Offre {self.scraped_count}: {titre[:50]}...")
+                              
+                          except Exception as e:
+                              self.stdout.write(f"⚠️ Erreur ligne: {e}")
+                              continue
+                      
+                      if found_offers:
+                          break  # Sortir de la boucle des tableaux
+            
+              self.stdout.write(f"📊 Page {page}: {total_offers} offres trouvées")
+              if not found_offers and page > 1:
+                  self.stdout.write("ℹ️ Aucune offre trouvée, arrêt.")
+                  break
+              next_link = soup.find('a', string=re.compile(r'Suivant|Next|›|>'))
+              if not next_link:
+                  self.stdout.write("ℹ️ Fin de la pagination.")
+                  break
+              page += 1
+              time.sleep(1.5)
+              
+          except Exception as e:
+              self.stdout.write(f"❌ Erreur page {page}: {e}")
+              break
+          workbook.save(OUTPUT_FILE)
+          self.stdout.write(self.style.SUCCESS(
+              f"\n🎉 Scraping AFD terminé!\n"
+              f"📊 Total offres: {total_offers}\n"
+              f"📁 Fichier: {OUTPUT_FILE}"
+              ))
+  
+    def _format_date_afd(self, date_str):
+      """
+      Convertit une date du format 'Jul 29, 2026' en '29/07/2026'
+      """
+      if not date_str or date_str == "N/A" or len(date_str) < 5:
+          return "N/A"
+      try:
+          # Mois en anglais vers français
+          months = {
+              'Jan': '01', 'Feb': '02', 'Mar': '03', 'Apr': '04',
+              'May': '05', 'Jun': '06', 'Jul': '07', 'Aug': '08',
+              'Sep': '09', 'Oct': '10', 'Nov': '11', 'Dec': '12'
+          }
+        
+          date_clean = date_str.strip()
+        
+          for eng, num in months.items():
+              if eng in date_clean:
+                  date_clean = date_clean.replace(eng, num)
+                  break
+        
+          date_clean = date_clean.replace(',', '').strip()
+          parts = date_clean.split()
+        
+          if len(parts) == 3:
+              if parts[0].isdigit():
+                  jour = parts[0].zfill(2)
+                  mois = parts[1] if len(parts[1]) == 2 else parts[1]
+                  annee = parts[2]
+                  return f"{jour}/{mois}/{annee}"
+              else:
+                  if len(parts) >= 3:
+                      jour = parts[1].zfill(2) if parts[1].isdigit() else parts[0].zfill(2)
+                      mois = parts[0] if parts[0].isdigit() else parts[1]
+                      annee = parts[2]
+                      return f"{jour}/{mois}/{annee}"
+          
+          return date_str
+          
+      except Exception as e:
+          self.stdout.write(f"⚠️ Erreur formatage date '{date_str}': {e}")
+          return date_str
+  
+    def _detect_type_from_title(self, title):
+      """
+      Détecte le type d'appel d'offres à partir du titre
+      """
+      if not title:
+          return "N/A"
+    
+      title_lower = title.lower()
+    
+      if any(word in title_lower for word in ['consultant', 'consulting', 'étude', 'étude', 'expertise', 'audit']):
+          return 'Consultation'
+      elif any(word in title_lower for word in ['fourniture', 'supply', 'achat', 'acquisition', 'matériel', 'équipement']):
+          return 'Fournitures'
+      elif any(word in title_lower for word in ['travaux', 'works', 'construction', 'aménagement', 'infrastructure']):
+          return 'Travaux'
+      elif any(word in title_lower for word in ['service', 'prestation', 'maintenance', 'assistance', 'support']):
+          return 'Services'
+      elif any(word in title_lower for word in ['appel d\'offres', 'appel d\'offre', 'tender']):
+          return 'Appel d\'offres'
+      else:
+          return 'Autre'
+    
+    def scrape_banque_mondiale(self):
+      """Scraping pour la Banque Mondiale avec Selenium et pagination"""
+      self.stdout.write("\n🔍 Démarrage du scraping Banque Mondiale...")
+    
+      OUTPUT_FILE = Path.cwd() / 'scraped_data' / 'banque_mondiale.xlsx'
+      OUTPUT_FILE.parent.mkdir(exist_ok=True)
+
+      driver = None
+      workbook = None
+      worksheet = None
+      total_offers = 0
+      page = 1
+    
+      try:
+          # Configuration du driver
+          driver = self.setup_chrome_driver()
+        
+          # Configuration Excel
+          workbook = Workbook()
+          worksheet = workbook.active
+          worksheet.title = "Appels d'offres BM"
+          
+          # En-têtes
+          headers = [
+              "titre", 
+              "date_de_publication", 
+              "client", 
+              "type_d_appel_d_offre",
+              "date_limite", 
+              "documents", 
+              "lien_site"
+          ]
+          
+          for col, header in enumerate(headers, 1):
+              cell = worksheet.cell(row=1, column=col, value=header)
+              cell.font = Font(bold=True, color="FFFFFF")
+              cell.fill = PatternFill(start_color="1A3C6E", end_color="1A3C6E", fill_type="solid")
+              cell.alignment = Alignment(horizontal="center", vertical="center")
+          
+          # Largeurs des colonnes
+          column_widths = [60, 25, 30, 35, 25, 40, 50]
+          for col, width in enumerate(column_widths, 1):
+              worksheet.column_dimensions[worksheet.cell(row=1, column=col).column_letter].width = width
+  
+          # ✅ BOUCLE SUR TOUTES LES PAGES
+          while True:
+              # Construction de l'URL avec pagination
+              if page == 1:
+                  url = "https://projects.banquemondiale.org/fr/projects-operations/procurement?srce=both"
+              else:
+                  url = f"https://projects.banquemondiale.org/fr/projects-operations/procurement?page={page}&srce=both"
+                
+              self.stdout.write(f"🌐 Accès à la page {page}...")
+              driver.get(url)
+              
+              # Attendre le chargement
+              time.sleep(3)
+              WebDriverWait(driver, 30).until(
+                  EC.presence_of_element_located((By.TAG_NAME, "table"))
+              )
+              
+              # Extraire avec BeautifulSoup
+              soup = BeautifulSoup(driver.page_source, 'html.parser')
+              
+              # Trouver le tableau
+              table = soup.find('table')
+              if not table:
+                  self.stdout.write("⚠️ Tableau non trouvé, arrêt.")
+                  break
+              
+              rows = table.find_all('tr')
+              if len(rows) <= 1:
+                  self.stdout.write("⚠️ Aucune donnée, arrêt.")
+                  break
+              
+              page_offers = 0
+              
+              for row in rows[1:]:
+                  cells = row.find_all('td')
+                  if len(cells) < 5:
+                      continue
+                  
+                  try:
+                      titre = self.clean_text(cells[0].text) if len(cells) > 0 else ""
+                      
+                      if not titre or len(titre) < 5:
+                          continue
+                      
+                      # Filtres
+                      if not self.matches_keywords(titre):
+                          continue
+                      if self.matches_exclude(titre):
+                          continue
+                      
+                      pays = self.clean_text(cells[1].text) if len(cells) > 1 else ""
+                      projet = self.clean_text(cells[2].text) if len(cells) > 2 else ""
+                      avis_type = self.clean_text(cells[3].text) if len(cells) > 3 else ""
+                      langue = self.clean_text(cells[4].text) if len(cells) > 4 else ""
+                      
+                      # ✅ FORMATER LA DATE
+                      date_pub_raw = self.clean_text(cells[5].text) if len(cells) > 5 else "N/A"
+                      date_pub = self._format_date_banque_mondiale(date_pub_raw)
+                      
+                      lien_site = "N/A"
+                      link_elem = cells[0].find('a', href=True) if len(cells) > 0 else None
+                      if link_elem:
+                          lien_site = link_elem.get('href')
+                          if lien_site and not lien_site.startswith('http'):
+                              lien_site = f"https://projects.banquemondiale.org{lien_site}"
+                      
+                      worksheet.append([
+                          titre,
+                          date_pub,
+                          "Banque Mondiale",
+                          avis_type if avis_type else self._detect_type_from_title(titre),
+                          "N/A",
+                          "N/A",
+                          lien_site
+                      ])
+                      
+                      page_offers += 1
+                      total_offers += 1
+                      self.scraped_count += 1
+                      self.stdout.write(f"✅ Offre {self.scraped_count}: {titre[:50]}...")
+                      
+                  except Exception as e:
+                      self.stdout.write(f"⚠️ Erreur ligne: {e}")
+                      continue
+              
+              self.stdout.write(f"📊 Page {page}: {page_offers} offres trouvées")
+            
+            # ✅ PAGINATION - RECHERCHE DU LIEN VERS LA PAGE SUIVANTE
+              next_button = None
+              next_page_num = page + 1
+  
+              # Méthode 1: Chercher un lien avec le numéro de page suivant
+              try:
+                  next_button = driver.find_element(By.XPATH, f"//a[contains(text(), '{next_page_num}')]")
+                  self.stdout.write(f"🔍 Page {next_page_num} trouvée par numéro")
+              except:
+                  pass
+  
+              # Méthode 2: Chercher le bouton "Suivant" ou ">"
+              if not next_button:
+                  try:
+                      next_button = driver.find_element(By.XPATH, "//a[contains(text(), 'Suivant') or contains(text(), 'Next') or contains(text(), '>') or contains(text(), '»')]")
+                      self.stdout.write("🔍 Bouton 'Suivant' trouvé")
+                  except:
+                      pass
+  
+              # Méthode 3: Chercher dans la pagination avec BeautifulSoup
+              if not next_button:
+                  soup_check = BeautifulSoup(driver.page_source, 'html.parser')
+                  
+                  # Chercher tous les liens dans la pagination
+                  pagination_links = soup_check.find_all('a')
+                  
+                  # D'abord, chercher un nombre > page actuelle
+                  for link in pagination_links:
+                      link_text = link.text.strip()
+                      if link_text.isdigit() and int(link_text) > page:
+                          # Prendre le plus petit numéro > page actuelle (c'est la page suivante)
+                          if not next_button or int(link_text) < int(next_button.text.strip()):
+                              next_button = link
+                              break
+                  
+                  # Si pas trouvé, chercher "Suivant" ou ">"
+                  if not next_button:
+                      for link in pagination_links:
+                          if link.text.strip() in ['Suivant', 'Next', '>', '»']:
+                              next_button = link
+                              break
+                  
+                  if next_button:
+                      self.stdout.write("🔍 Page suivante trouvée par BeautifulSoup")
+  
+              # ✅ CLIC AVEC ACTIONCHAINS
+              if next_button:
+                  try:
+                      self.stdout.write(f"📄 Clic sur la page {page + 1}...")
+                      
+                      # Scroll
+                      driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", next_button)
+                      time.sleep(1)
+                      
+                      # Clic avec ActionChains
+                      actions = ActionChains(driver)
+                      actions.move_to_element(next_button).click().perform()
+                      
+                      page += 1
+                      time.sleep(3)
+                      continue
+                  except Exception as e:
+                      self.stdout.write(f"⚠️ Erreur clic sur page suivante: {e}")
+                      break
+              else:
+                  # Vérifier si le bouton "Suivant" est désactivé (dernière page)
+                  try:
+                      disabled_next = driver.find_element(By.XPATH, "//span[contains(text(), 'Suivant') or contains(text(), 'Next') or contains(text(), '>')]")
+                      if disabled_next:
+                          self.stdout.write("ℹ️ Bouton 'Suivant' désactivé, fin de la pagination.")
+                          break
+                  except:
+                      pass
+                  
+                  self.stdout.write("ℹ️ Aucun bouton de page suivante trouvé, fin de la pagination.")
+                  break
+          
+          # Sauvegarde finale
+          workbook.save(OUTPUT_FILE)
+          self.stdout.write(self.style.SUCCESS(
+              f"\n🎉 Scraping Banque Mondiale terminé!\n"
+              f"📊 Total offres: {total_offers}\n"
+              f"📁 Fichier: {OUTPUT_FILE}"
+          ))
+          
+      except Exception as e:
+          self.stdout.write(self.style.ERROR(f"❌ Erreur Banque Mondiale: {e}"))
+          traceback.print_exc()
+      finally:
+          if workbook:
+              try:
+                  workbook.save(OUTPUT_FILE)
+              except Exception as e:
+                  self.stdout.write(self.style.ERROR(f"❌ Erreur sauvegarde: {e}"))
+          self.cleanup_driver(driver)
+  
+    def _format_date_banque_mondiale(self, date_str):
+      """
+      Convertit une date du format '28 juillet 2026' ou 'Jul 28, 2026' en '28/07/2026'
+      """
+      if not date_str or date_str == "N/A" or len(date_str) < 5:
+          return "N/A"
+      try:
+          # Mois en français
+          months_fr = {
+              'janvier': '01', 'février': '02', 'mars': '03', 'avril': '04',
+              'mai': '05', 'juin': '06', 'juillet': '07', 'août': '08',
+              'septembre': '09', 'octobre': '10', 'novembre': '11', 'décembre': '12'
+          }
+        
+        # Mois en anglais
+          months_en = {
+              'January': '01', 'February': '02', 'March': '03', 'April': '04',
+              'May': '05', 'June': '06', 'July': '07', 'August': '08',
+              'September': '09', 'October': '10', 'November': '11', 'December': '12'
+          }
+        
+          date_clean = date_str.lower().strip()
+        
+        # Format français: "28 juillet 2026"
+          for month, num in months_fr.items():
+              if month in date_clean:
+                  date_clean = date_clean.replace(month, num)
+                  parts = date_clean.split()
+                  if len(parts) == 3:
+                      jour = parts[0].zfill(2)
+                      mois = parts[1]
+                      annee = parts[2]
+                      return f"{jour}/{mois}/{annee}"
+        
+        # Format anglais: "Jul 28, 2026"
+          for month, num in months_en.items():
+              if month.lower() in date_clean:
+                  date_clean = date_clean.replace(month, num)
+                  date_clean = date_clean.replace(',', '').strip()
+                  parts = date_clean.split()
+                  if len(parts) == 3:
+                      # Vérifier l'ordre: "Jul 28 2026" ou "28 Jul 2026"
+                      if parts[0].isdigit():
+                          jour = parts[0].zfill(2)
+                          mois = parts[1]
+                          annee = parts[2]
+                      else:
+                          jour = parts[1].zfill(2)
+                          mois = parts[0]
+                          annee = parts[2]
+                      return f"{jour}/{mois}/{annee}"
+        
+          return date_str
+        
+      except Exception as e:
+          self.stdout.write(f"⚠️ Erreur formatage date '{date_str}': {e}")
+          return date_str
+      
+    def scrape_enabel(self):
+      """Scraping pour Enabel (Agence Belge de Développement)"""
+      self.stdout.write("\n🔍 Démarrage du scraping Enabel...")
+    
+      OUTPUT_FILE = Path.cwd() / 'scraped_data' / 'enabel.xlsx'
+      OUTPUT_FILE.parent.mkdir(exist_ok=True)
+  
+      driver = None
+      workbook = None
+      worksheet = None
+      total_offers = 0
+      page = 1
+      
+      try:
+          driver = self.setup_chrome_driver()
+          
+          workbook = Workbook()
+          worksheet = workbook.active
+          worksheet.title = "Appels d'offres Enabel"
+          
+          # En-têtes
+          headers = [
+              "titre", 
+              "date_de_publication", 
+              "client", 
+              "type_d_appel_d_offre",
+              "date_limite", 
+              "documents", 
+              "lien_site"
+          ]
+          
+          for col, header in enumerate(headers, 1):
+              cell = worksheet.cell(row=1, column=col, value=header)
+              cell.font = Font(bold=True, color="FFFFFF")
+              cell.fill = PatternFill(start_color="1a5276", end_color="1a5276", fill_type="solid")
+              cell.alignment = Alignment(horizontal="center", vertical="center")
+          
+          # ✅ BOUCLE SUR TOUTES LES PAGES
+          while True:
+              # URL avec pagination (à adapter selon la vraie structure d'Enabel)
+              if page == 1:
+                  url = "https://www.enabel.be/public-procurement/?in_category%5B%5D=all&in_country=1311&is_status=all#news"
+              else:
+                  # Essayer avec /page/N/
+                  url = f"https://www.enabel.be/public-procurement/page/{page}/?in_category%5B%5D=all&in_country=1311&is_status=all"
+              
+              self.stdout.write(f"🌐 Accès à la page {page}...")
+              driver.get(url)
+              
+              time.sleep(5)
+              WebDriverWait(driver, 30).until(
+                  EC.presence_of_element_located((By.CSS_SELECTOR, "h2, h3, .country, .closing-date"))
+              )
+              
+              # Cookies (une seule fois)
+              if page == 1:
+                  try:
+                      cookie_btn = WebDriverWait(driver, 10).until(
+                          EC.element_to_be_clickable((By.XPATH, "//button[contains(., 'Accepter') or contains(., 'Accept')]"))
+                      )
+                      cookie_btn.click()
+                      self.stdout.write("✅ Cookies acceptés")
+                      time.sleep(2)
+                  except Exception:
+                      self.stdout.write("⚠️ Pas de popup cookies trouvée")
+            
+              soup = BeautifulSoup(driver.page_source, 'html.parser')
+            
+              # ✅ RECHERCHE DES OFFRES
+              offers = []
+              
+              # Méthode 1: "Country : Mauritania"
+              country_spans = soup.find_all(string=re.compile(r'Country\s*:\s*Mauritania'))
+              for span in country_spans:
+                  parent = span.parent
+                  while parent and parent.name != 'div':
+                      parent = parent.parent
+                  if parent and parent not in offers:
+                      offers.append(parent)
+              
+              # Méthode 2: "Closing date"
+              if not offers:
+                  date_spans = soup.find_all(string=re.compile(r'Closing date\s*:'))
+                  for span in date_spans:
+                      parent = span.parent
+                      while parent and parent.name != 'div':
+                          parent = parent.parent
+                      if parent and parent not in offers:
+                          offers.append(parent)
+              
+              # Méthode 3: Titres longs
+              if not offers:
+                  for elem in soup.find_all(['h2', 'h3', 'p']):
+                      text = elem.get_text(strip=True)
+                      if len(text) > 50 and ('Marché' in text or 'public' in text or 'fourniture' in text or 'services' in text):
+                          parent = elem.parent
+                          while parent and parent.name != 'div':
+                              parent = parent.parent
+                          if parent and parent not in offers:
+                              offers.append(parent)
+              
+              if not offers:
+                  self.stdout.write(f"⚠️ Aucune offre sur la page {page}, arrêt.")
+                  break
+              
+              page_offers = 0
+              
+              for offer in offers:
+                  try:
+                      # Titre
+                      title_elem = None
+                      for elem in offer.find_all(['h2', 'h3', 'p', 'div']):
+                          text = elem.get_text(strip=True)
+                          if len(text) > 30 and not text.startswith('Country') and not text.startswith('Closing'):
+                              title_elem = elem
+                              break
+                      
+                      titre = self.clean_text(title_elem.text) if title_elem else "Titre non trouvé"
+                      
+                      if not self.matches_keywords(titre):
+                          continue
+                      if self.matches_exclude(titre):
+                          continue
+                      
+                      # Date
+                      date_elem = offer.find(string=re.compile(r'Closing date\s*:'))
+                      if date_elem:
+                          date_limite_raw = self.clean_text(date_elem.split(':')[-1])
+                          date_limite = self._format_date_enabel(date_limite_raw)
+                      else:
+                          date_limite = "N/A"
+                      
+                      worksheet.append([
+                          titre,
+                          "N/A",
+                          "Enabel",
+                          self._detect_type_from_title(titre),
+                          date_limite,
+                          "N/A",
+                          "N/A"
+                      ])
+                      
+                      page_offers += 1
+                      total_offers += 1
+                      self.scraped_count += 1
+                      self.stdout.write(f"✅ Offre {self.scraped_count}: {titre[:50]}...")
+                      
+                  except Exception as e:
+                      self.stdout.write(f"⚠️ Erreur: {e}")
+                      continue
+              
+              self.stdout.write(f"📊 Page {page}: {page_offers} offres")
+              
+              # ✅ PAGINATION - 3 MÉTHODES (comme Banque Mondiale)
+              next_button = None
+  
+              # Méthode 1: Chercher "Next", "Suivant", ">"
+              try:
+                  next_button = driver.find_element(By.XPATH, "//a[contains(text(), 'Next') or contains(text(), 'Suivant') or contains(text(), '>')]")
+                  self.stdout.write("🔍 Bouton 'Suivant' trouvé")
+              except:
+                  pass
+  
+              # Méthode 2: Chercher le numéro de page suivant
+              if not next_button:
+                  try:
+                      next_page_num = page + 1
+                      next_button = driver.find_element(By.XPATH, f"//a[contains(text(), '{next_page_num}')]")
+                      self.stdout.write(f"🔍 Page {next_page_num} trouvée")
+                  except:
+                      pass
+  
+              # Méthode 3: Chercher dans la pagination avec BeautifulSoup
+              if not next_button:
+                  soup_check = BeautifulSoup(driver.page_source, 'html.parser')
+                  pagination_links = soup_check.find_all('a')
+                  
+                  # Chercher un nombre > page actuelle
+                  for link in pagination_links:
+                      link_text = link.text.strip()
+                      if link_text.isdigit() and int(link_text) > page:
+                          if not next_button or int(link_text) < int(next_button.text.strip()):
+                              next_button = link
+                              break
+                  
+                  # Si pas trouvé, chercher "Next" ou "Suivant"
+                  if not next_button:
+                      for link in pagination_links:
+                          if link.text.strip() in ['Next', 'Suivant', '>', '»']:
+                              next_button = link
+                              break
+                  
+                  if next_button:
+                      self.stdout.write("🔍 Page suivante trouvée par BeautifulSoup")
+  
+              # ✅ CLIC
+              if next_button:
+                  try:
+                      self.stdout.write(f"📄 Clic sur la page suivante...")
+                      driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", next_button)
+                      time.sleep(1)
+                      actions = ActionChains(driver)
+                      actions.move_to_element(next_button).click().perform()
+                      page += 1
+                      time.sleep(3)
+                      continue
+                  except Exception as e:
+                      self.stdout.write(f"⚠️ Erreur clic: {e}")
+                      break
+              else:
+                  # Vérifier si désactivé
+                  try:
+                      disabled = driver.find_element(By.XPATH, "//span[contains(text(), 'Next') or contains(text(), 'Suivant')]")
+                      if disabled:
+                          self.stdout.write("ℹ️ Bouton 'Suivant' désactivé, fin.")
+                          break
+                  except:
+                      pass
+                  
+                  self.stdout.write("ℹ️ Aucun bouton de page suivante, fin.")
+                  break
+          
+          workbook.save(OUTPUT_FILE)
+          self.stdout.write(self.style.SUCCESS(
+              f"\n🎉 Scraping Enabel terminé!\n"
+              f"📊 Total offres: {total_offers}\n"
+              f"📁 Fichier: {OUTPUT_FILE}"
+          ))
+          
+      except Exception as e:
+          self.stdout.write(self.style.ERROR(f"❌ Erreur Enabel: {e}"))
+          traceback.print_exc()
+      finally:
+          if workbook:
+              try:
+                  workbook.save(OUTPUT_FILE)
+              except Exception as e:
+                  self.stdout.write(self.style.ERROR(f"❌ Erreur sauvegarde: {e}"))
+          self.cleanup_driver(driver)
+  
+    def _format_date_enabel(self, date_str):
+      """Convertit '27 July 2026 10:00' en '27/07/2026'"""
+      if not date_str or date_str == "N/A":
+          return "N/A"
+      try:
+          months = {
+              'January': '01', 'February': '02', 'March': '03', 'April': '04',
+              'May': '05', 'June': '06', 'July': '07', 'August': '08',
+              'September': '09', 'October': '10', 'November': '11', 'December': '12'
+          }
+          date_clean = date_str.strip()
+          parts = date_clean.split()
+          if len(parts) >= 3:
+              day = parts[0].zfill(2)
+              month = months.get(parts[1], parts[1])
+              year = parts[2]
+              return f"{day}/{month}/{year}"
+          return date_str
+      except Exception:
+          return date_str
